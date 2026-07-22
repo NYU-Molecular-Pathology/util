@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-Functions for parsing samplesheets
+Parsing and validation for Illumina BCL Convert SampleSheet.csv files.
 """
 import os
 import re
@@ -14,23 +14,18 @@ import socket
 
 class BCLConvertFile(object):
     """
-    Class for parsing an IEMFileVersion 4 SampleSheet.csv samplesheet used for Illumina NextSeq sequencer into a Python object
+    Parser for BCL Convert SampleSheet.csv files (FileFormatVersion 2).
 
-    https://www.illumina.com/content/dam/illumina-marketing/documents/products/technotes/sequencing-sheet-format-specifications-technical-note-970-2017-004.pdf
+    Expects sections such as [Header], [Reads], [BCLConvert_Settings], and
+    [BCLConvert_Data]. Cloud sections are ignored.
 
     Examples
     --------
     Example usage::
 
         x = "SampleSheet.csv"
-        y = samplesheet.IEMFile(path = x)
-        print(y)
-        y.path
-        # 'SampleSheet.csv'
-        y.data['Data']['Samples']
-        # ... list of sample dicts
-
-        # check if the sheet is valid
+        y = samplesheet_bclconvert.BCLConvertFile(path = x)
+        y.data['BCLConvert_Data']['Samples']
         y.isValid(_raise = True)
     """
     def __init__(self, path, debug = False):
@@ -52,17 +47,17 @@ class BCLConvertFile(object):
 
     def load_data(self, path = None):
         """
-        Loads the data from the samplesheet into a dictionary
+        Parse section headers and sample rows into a nested dict.
 
         Parameters
         ----------
         path: str
-            path to the SampleSheet.csv file
+            Path to SampleSheet.csv.
 
         Returns
         -------
         dict
-            a dictionary of the file contents
+            Parsed sections; sample rows are under BCLConvert_Data['Samples'].
         """
         IGNORE_SECTIONS = {'Cloud_Settings', 'Cloud_Data'}
 
@@ -75,7 +70,7 @@ class BCLConvertFile(object):
             for line in f:
                 # check for key line
                 if line.startswith('['):
-                    # parse key name; "[Data],,,,,," -> "Data"
+                    # parse section name; e.g. "[Header],,,," -> "Header"
                     key = re.sub(r'^\[(.*)\].*$', r'\1', line.strip())
                     if key not in IGNORE_SECTIONS:
                         data[key]['line'] = i
@@ -95,7 +90,7 @@ class BCLConvertFile(object):
                                     data[key][line_key] = None
                 i += 1
 
-        # get the samples 'Data' from sheet
+        # get sample rows from [BCLConvert_Data]
         data_line = data['BCLConvert_Data']['line']
         data['BCLConvert_Data']['Samples'] = []
         with open(path) as f:
@@ -110,9 +105,7 @@ class BCLConvertFile(object):
 
     def flatten(self):
         """
-        Returns a copy of a 'flat' version of the Samples data that includes all keys from other samplesheet sections
-
-        dict_keys(['Header', 'Reads', 'Settings', 'Data'])
+        Return sample rows merged with [Header], [Reads], and [BCLConvert_Settings].
         """
         dicts = []
         for d in self.data['BCLConvert_Data']['Samples']:
@@ -130,17 +123,14 @@ class BCLConvertFile(object):
 
     def validate_lines(self):
         """
-        Checks the samplesheet file and data to make sure it follows standard spec listed here:
-        https://www.illumina.com/content/dam/illumina-marketing/documents/products/technotes/sequencing-sheet-format-specifications-technical-note-970-2017-004.pdf
+        Check each line for characters outside the permitted SampleSheet set.
 
-        Notes
-        -----
-        This function will first check every character in every line in the file
+        Validation stops at [Cloud_Settings]; Cloud sections are not checked.
 
         Returns
         -------
-        dict:
-            a dictionary of key:value pairs in the format of 'illegal line': ['illegal characters']
+        dict
+            Mapping of offending lines to lists of illegal characters.
         """
         # ~~~~~~~~~~~~~~ VALIDATION CRITERIA ~~~~~~~~~~~~~~~~~~~~ #
         permitted_in_file_chars = (
@@ -163,7 +153,7 @@ class BCLConvertFile(object):
         illegal_lines = defaultdict(list)
         with open(self.path) as f:
             for line in f:
-                if line.startswith('[Cloud'):   # ADD THIS
+                if line.startswith('[Cloud'):   # skip Cloud sections
                     break
                 for character in line:
                     if ( character not in permitted_in_file_chars ) or ( ord(character) not in permitted_in_file_codes ):
@@ -172,17 +162,12 @@ class BCLConvertFile(object):
 
     def validate_sampleIDs(self):
         """
-        Checks the samplesheet file and data to make sure it follows standard spec listed here:
-        https://www.illumina.com/content/dam/illumina-marketing/documents/products/technotes/sequencing-sheet-format-specifications-technical-note-970-2017-004.pdf
-
-        Notes
-        -----
-        This function will check the characters and length of each value in the Sample_ID column
+        Validate Sample_ID values in [BCLConvert_Data] for allowed characters and length.
 
         Returns
         -------
         tuple
-            a tuple in format of ( ['illegal Sample IDs'], dict( 'Sample ID': ['illegal characters'] ) )
+            (list of IDs over length limit, dict of ID to illegal characters)
         """
         # ~~~~~~~~~~~~~~ VALIDATION CRITERIA ~~~~~~~~~~~~~~~~~~~~ #
         permitted_in_Sample_ID_codes = (
@@ -199,7 +184,7 @@ class BCLConvertFile(object):
         """
         # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ #
 
-        # check every Sample_ID value in the Data
+        # check every Sample_ID in [BCLConvert_Data]
         illegal_samples_len = []
         illegal_samples_char = defaultdict(list)
         samples = self.data['BCLConvert_Data']['Samples']
@@ -215,12 +200,12 @@ class BCLConvertFile(object):
 
     def duplicated_sampleIDs(self):
         """
-        Finds duplicated sample IDs in the sample sheet
+        Find duplicate Sample_ID values in [BCLConvert_Data].
 
         Returns
         -------
         list
-            a list of the duplicated sample IDs
+            Duplicated Sample_ID values.
         """
         samples = [ x['Sample_ID'] for x in self.data['BCLConvert_Data']['Samples'] ]
         seen = {}
@@ -236,7 +221,7 @@ class BCLConvertFile(object):
 
     def get_validations(self):
         """
-        Gathers the validation information about the object and checks for the presence of errors
+        Run all checks and return a summary dict with an any_errors flag.
         """
         illegal_lines = self.validate_lines()
         illegal_samples_len, illegal_samples_char = self.validate_sampleIDs()
@@ -262,7 +247,7 @@ class BCLConvertFile(object):
 
     def isValid(self, _raise = False):
         """
-        Checks if the samplesheet is valid, based on validation data
+        Return True if all validations passed; optionally raise ValueError.
         """
         if self.validations['any_errors'] == True:
             if _raise:
@@ -283,14 +268,14 @@ class BCLConvertFile(object):
 
 class RunParametersXML(object):
     """
-    Class for parsing a RunParameters.xml file generated by BaseSpace from an Illumnia NextSeq
+    Parser for Illumina RunParameters.xml files.
 
     Examples
     --------
     Example usage::
 
-        x = '/ifs/data/molecpathlab/quicksilver/180131_NB501073_0032_AHT5F3BGX3/RunParameters.xml'
-        y = samplesheet.RunParametersXML(path = x)
+        x = '/path/to/run/RunParameters.xml'
+        y = samplesheet_bclconvert.RunParametersXML(path = x)
         y.data
         # {'InstrumentID': 'NB501073', 'ComputerName': 'NEXTSEQ', 'OutputFolder': 'T:\\180131_NB501073_0032_AHT5F3BGX3\\', 'RunStartDate': '180131', 'RunNumber': '32', 'IsPairedEnd': 'true', 'BaseSpaceRunId': '63794731', 'RunID': '180131_NB501073_0032_AHT5F3BGX3', 'RunFolder': 'D:\\Illumina\\NextSeq Control Software Temp\\180131_NB501073_0032_AHT5F3BGX3\\', 'LibraryID': 'NS18-4', 'ExperimentName': 'NS18-4'}
     """
@@ -304,19 +289,19 @@ class RunParametersXML(object):
 
     def load_data(self, path = None, keys = None):
         """
-        Loads the data from the XML file
+        Load selected keys from a RunParameters.xml file.
 
         Parameters
         ----------
         path: str
-            path to the SampleSheet.csv file
+            Path to RunParameters.xml.
         keys: list
-            a list of XML keys to find values for
+            XML element names to extract.
 
         Returns
         -------
         dict
-            a dictionary of the file contents for the selected keys
+            Mapping of key names to text values (or None if missing).
         """
         if not path:
             path = self.path
@@ -343,7 +328,7 @@ class SamplesFastqRawCSV(object):
     Example usage::
 
         x = '/ifs/data/molecpathlab/NGS580_WES/NS17-02/results_2017-05-23_17-38-30/samples.fastq-raw.csv'
-        y = samplesheet.SamplesFastqRawCSV(path = x)
+        y = samplesheet_bclconvert.SamplesFastqRawCSV(path = x)
         y.samples
         # ... list of samples ...
 
@@ -354,12 +339,12 @@ class SamplesFastqRawCSV(object):
 
     def load_samples(self, path = None):
         """
-        Loads the samples from the samplesheet
+        Load unique sample IDs from a samples.fastq-raw.csv file.
 
         Parameters
         ----------
         path: str
-            path to the samples.fastq-raw.csv file
+            Path to samples.fastq-raw.csv.
 
         Returns
         -------
@@ -384,7 +369,7 @@ class SamplesPairsCSV(object):
     Example usage::
 
         x = '/ifs/data/molecpathlab/NGS580_WES/NS17-02/results_2017-05-23_17-38-30/samples.pairs.csv'
-        y = samplesheet.SamplesPairsCSV(path = x)
+        y = samplesheet_bclconvert.SamplesPairsCSV(path = x)
         y.pairs
         # ... list of samples pairs dicts ...
 
@@ -395,17 +380,17 @@ class SamplesPairsCSV(object):
 
     def load_pairs(self, path = None):
         """
-        Loads the sample pairs from the samplesheet
+        Load tumor-normal pairs from a samples.pairs.csv file.
 
         Parameters
         ----------
         path: str
-            path to the samples.pairs.csv file
+            Path to samples.pairs.csv.
 
         Returns
         -------
         list
-            a list of dicts containing the Tumor - Normal pairs in the sheet
+            Dicts with Normal and Tumor sample IDs.
         """
         if not path:
             path = self.path
